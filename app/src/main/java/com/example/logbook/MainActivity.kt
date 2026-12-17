@@ -1,18 +1,40 @@
 package com.example.logbook
 
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.*
+import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -21,17 +43,61 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.logbook.data.Book
 import com.example.logbook.model.BookViewModel
+import com.example.logbook.network.OpenLibraryApi
 import com.example.logbook.screens.LibraryScreen
 import com.example.logbook.screens.LogBookScreen
 import com.example.logbook.screens.StatsScreen
 import com.example.logbook.ui.theme.AppTheme
+import kotlinx.coroutines.launch
+import retrofit2.Retrofit
+import retrofit2.converter.gson.GsonConverterFactory
 
+// Main screen of the app. Sets up the light sensor and theme, then loads everything else.
+// Nav bar is based on the NavApp lab, form state and snackbar is based on the SimpleNotes lab.
+// Reference: GenAi see prompt(s) (5, 7, 11, 13, 14, 15) in report
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            AppTheme {
+
+            // Light sensor bit, taken from the Week 10 lab (ScalarSensorsScreen)
+            // and cut down to just the light sensor.
+            val context = LocalContext.current
+            val manager = remember(context) {
+                context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+            }
+
+            // Holds the latest light reading. Starts as null until the first reading comes in.
+            var light by remember { mutableStateOf<Float?>(null) }
+            val lightSensor = remember(manager) {
+                manager.getDefaultSensor(Sensor.TYPE_LIGHT)
+            }
+
+            // Every time the sensor gets a new value, save it into "light"
+            val listener = remember(manager) {
+                object : SensorEventListener {
+                    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+                    override fun onSensorChanged(event: SensorEvent) {
+                        light = event.values[0]
+                        // Used this to test what readings my phone was giving
+                        Log.d("LightSensor", "lux = ${event.values[0]}")
+
+                    }
+                }
+            }
+
+            // RegisterSensors is from the lab - it starts listening when the app is open
+            // and stops when it goes into the background so it doesn't waste battery
+            val sensors = remember(manager) { listOf(lightSensor) }
+            RegisterSensors(manager, sensors, listener)
+
+            // If the room is dark switch to dark mode.
+            // If there's no reading yet just go with whatever the phone is set to.
+            val darkMode = light?.let { it < 10f } ?: isSystemInDarkTheme()
+
+            // My Theme Builder theme, with dark mode decided by the sensor above
+            AppTheme(darkTheme = darkMode) {
                 LogBookApp()
             }
         }
@@ -41,7 +107,11 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LogBookApp(viewModel: BookViewModel = viewModel()) {
+    // Which tab is open
     var currentDestination by rememberSaveable { mutableStateOf(AppDestinations.LOGBOOK) }
+
+    // Everything typed into the Log-Book form. Kept up here (not in the screen)
+    // so it doesn't get lost when switching tabs or rotating the phone.
     var title by rememberSaveable { mutableStateOf("") }
     var author by rememberSaveable { mutableStateOf("") }
     var isbn by rememberSaveable { mutableStateOf("") }
@@ -51,18 +121,61 @@ fun LogBookApp(viewModel: BookViewModel = viewModel()) {
     var currentPage by rememberSaveable { mutableStateOf("") }
     var rating by rememberSaveable { mutableStateOf("") }
     var notes by rememberSaveable { mutableStateOf("") }
+
+    // Saving flag + messages coming back from the ViewModel
     val saving by viewModel.saving.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
+
     // null = adding a new book, a Book = editing that book
     var editingBook by remember { mutableStateOf<Book?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
+    // Lookup messages. Have to grab these here because stringResource
+    // can't be called inside the coroutine further down.
+    val notFoundMessage = stringResource(R.string.isbn_not_found)
+    val lookupFailedMessage = stringResource(R.string.lookup_failed)
+
+    // Retrofit setup for Open Library, same way as the Week 9 networking lab
+    val api = remember {
+        Retrofit.Builder()
+            .baseUrl("https://openlibrary.org/")
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(OpenLibraryApi::class.java)
+    }
+
+    // Looks up the ISBN online and fills in the title, author and pages.
+    // Runs in a coroutine so the app doesn't freeze while it waits for the internet.
+    fun lookupIsbn() {
+        scope.launch {
+            try {
+                val result = api.lookup("ISBN:${isbn.trim()}")
+                // Open Library sends back a map with the ISBN as the key, so just take the first book
+                val found = result.values.firstOrNull()
+                if (found == null) {
+                    snackbarHostState.showSnackbar(notFoundMessage)
+                } else {
+                    // If Open Library is missing something, keep what the user already typed
+                    title = found.title ?: title
+                    author = found.authors?.firstOrNull()?.name ?: author
+                    pages = found.number_of_pages?.toString() ?: pages
+                }
+            } catch (e: Exception) {
+                // No internet or something went wrong - show a message instead of crashing
+                snackbarHostState.showSnackbar(lookupFailedMessage)
+            }
+        }
+    }
+
+
+    // Puts the form back to empty
     fun clearForm() {
         title = ""; author = ""; isbn = ""; genre = ""; pages = ""
         status = "want to read"; currentPage = ""; rating = ""; notes = ""
     }
 
-    // Display feedback supplied by the ViewModel.
+    // Shows whatever message the ViewModel sets (e.g. "Book saved") in a snackbar
     LaunchedEffect(message) {
         message?.let {
             snackbarHostState.showSnackbar(it)
@@ -70,6 +183,7 @@ fun LogBookApp(viewModel: BookViewModel = viewModel()) {
         }
     }
 
+    // Bottom nav bar with the three screens
     NavigationSuiteScaffold(
         navigationSuiteItems = {
             AppDestinations.entries.forEach {
@@ -83,7 +197,7 @@ fun LogBookApp(viewModel: BookViewModel = viewModel()) {
                     label = { Text(stringResource(it.label)) },
                     selected = it == currentDestination,
                     onClick = {
-                        // Leaving the form cancels any edit in progress
+                        // If you leave while editing a book, cancel the edit and clear the form
                         if (editingBook != null) {
                             editingBook = null
                             clearForm()
@@ -99,6 +213,7 @@ fun LogBookApp(viewModel: BookViewModel = viewModel()) {
             snackbarHost = {
                 SnackbarHost(snackbarHostState)
             },
+            // Top bar shows the name of the current tab
             topBar = {CenterAlignedTopAppBar(
                 title = {
                     Text(
@@ -114,12 +229,15 @@ fun LogBookApp(viewModel: BookViewModel = viewModel()) {
             )
             } ){ innerPadding ->
 
+            // Show the screen for whichever tab is selected
             when (currentDestination) {
                 AppDestinations.LOGBOOK -> {
                     LogBookScreen(
-                        // Same form for adding and editing – only the text and save action change
-                        heading = if (editingBook == null) "Log a Book" else "Edit book",
-                        saveLabel = if (editingBook == null) "Save book" else "Update book",
+                        // Same form is used for adding and editing, just the heading and button change
+                        heading = if (editingBook == null) stringResource(R.string.heading_log)
+                        else stringResource(R.string.heading_edit),
+                        saveLabel = if (editingBook == null) stringResource(R.string.save_book)
+                        else stringResource(R.string.update_book),
                         title = title,
                         author = author,
                         isbn = isbn,
@@ -129,6 +247,7 @@ fun LogBookApp(viewModel: BookViewModel = viewModel()) {
                         currentPage = currentPage,
                         rating = rating,
                         notes = notes,
+                        // When the user types, update the matching variable
                         onCurrentPageChange = {currentPage = it},
                         onRatingChange = {rating = it},
                         onNotesChange = {notes = it},
@@ -142,10 +261,11 @@ fun LogBookApp(viewModel: BookViewModel = viewModel()) {
 
                         onSave = {
                             if (editingBook == null) {
-                                // Adding a new book
+                                // New book, so insert it
                                 viewModel.addBook(title, author, isbn, pages, status, genre, rating, notes, currentPage)
                             } else if (title.isNotBlank()) {
-                                // Editing – copy the original book with the new form values (keeps the same id)
+                                // Editing, so copy the old book with the new values.
+                                // copy() keeps the same id so Room updates that row instead of adding a new one.
                                 viewModel.updateBook(
                                     editingBook!!.copy(
                                         title = title.trim(),
@@ -160,12 +280,14 @@ fun LogBookApp(viewModel: BookViewModel = viewModel()) {
                                     )
                                 )
                             }
-                            // Only reset if the title was filled in (otherwise keep their input)
+                            // Only clear the form if the save actually went through
+                            // (if the title was empty, leave their stuff there)
                             if (title.isNotBlank()) {
                                 editingBook = null
                                 clearForm()
                             }
                         },
+                        onLookup = { lookupIsbn() },
                         modifier = Modifier.padding(innerPadding),
 
                         )
@@ -176,7 +298,8 @@ fun LogBookApp(viewModel: BookViewModel = viewModel()) {
                         viewModel = viewModel,
                         modifier = Modifier.padding(innerPadding),
                         onBookClick = { book ->
-                            // Fill the form with the tapped book, then open it in edit mode
+                            // Tapping a book fills the form with its details and opens it for editing.
+                            // Numbers get turned back into text since the form fields hold text.
                             editingBook = book
                             title = book.title
                             author = book.author
@@ -192,13 +315,16 @@ fun LogBookApp(viewModel: BookViewModel = viewModel()) {
                     )
                 }
                 AppDestinations.STATS -> {
-                    StatsScreen(modifier = Modifier.padding(innerPadding))
-                }
+                    StatsScreen(viewModel = viewModel, modifier = Modifier.padding(innerPadding))                }
             }
         }
     }
 }
 
+
+
+// The three tabs in the nav bar. Labels come from strings.xml so they translate,
+// icons were made with Vector Asset.
 enum class AppDestinations(
     @StringRes val label: Int,
     @DrawableRes val icon: Int

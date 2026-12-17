@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_logbook">Leabhar-Log</string>
+    <string name="nav_library">Leabharlann</string>
+    <string name="nav_stats">Staitisticí</string>
+    <string name="label_isbn">ISBN</string>
+    <string name="look_up">Cuardaigh</string>
+    <string name="label_title">Teideal</string>
+    <string name="label_author">Údar</string>
+    <string name="label_pages">Leathanaigh</string>
+    <string name="current_page">Leathanach reatha</string>
+    <string name="genre">Seánra</string>
+    <string name="rating_1_5">Rátáil (1–5)</string>
+    <string name="label_notes">Nótaí</string>
+    <string name="want_to_read">Le léamh</string>
+    <string name="status_reading">Á léamh</string>
+    <string name="status_read">Léite</string>
+    <string name="saving">Ag sábháil…</string>
+    <string name="library_heading">Mo leabharlann (%1$d)</string>
+    <string name="library_empty">Níl aon leabhar fós. Cuir do chéad leabhar leis ar an scáileán Leabhar-Log.</string>
+    <string name="not_set">Gan socrú</string>
+    <string name="card_isbn">ISBN: %1$s</string>
+    <string name="card_status">Stádas: %1$s</string>
+    <string name="card_current_page">Leathanach reatha: %1$s</string>
+    <string name="card_genre">Seánra: %1$s</string>
+    <string name="card_rating">Rátáil: %1$s</string>
+    <string name="delete">Scrios</string>
+    <string name="stats_heading">Do staitisticí léitheoireachta</string>
+    <string name="stats_total">Leabhair san iomlán: %1$d</string>
+    <string name="stats_finished">Críochnaithe: %1$d</string>
+    <string name="stats_reading">Á léamh faoi láthair: %1$d</string>
+    <string name="stats_want_to_read">Le léamh: %1$d</string>
+    <string name="stats_pages_read">Leathanaigh léite: %1$d</string>
+    <string name="heading_log">Cláraigh leabhar</string>
+    <string name="heading_edit">Cuir leabhar in eagar</string>
+    <string name="save_book">Sábháil leabhar</string>
+    <string name="update_book">Nuashonraigh leabhar</string>
+    <string name="isbn_not_found">Níor aimsíodh leabhar don ISBN sin</string>
+    <string name="lookup_failed">Níorbh fhéidir Open Library a bhaint amach</string>
+</resources>
